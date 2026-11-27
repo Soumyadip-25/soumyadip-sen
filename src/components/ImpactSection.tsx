@@ -9,12 +9,22 @@ import type {
 } from "@/data/github-contributions";
 
 export default function ImpactSection() {
-  const [data, setData] = useState<ContributionsPayload | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [isError, setIsError] = useState<boolean>(false);
+  const [data, setData] = useState<ContributionsPayload | null>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const cached = localStorage.getItem("github_contributions_cache");
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (parsed && Array.isArray(parsed.contributions) && parsed.contributions.length > 0) {
+            return parsed;
+          }
+        }
+      } catch {}
+    }
+    return null;
+  });
 
-  const currentYear = useMemo(() => new Date().getFullYear().toString(), []);
-  const selectedYear = currentYear;
+  const selectedYear = "2026";
 
   const [hoveredDay, setHoveredDay] = useState<{
     date: string;
@@ -70,20 +80,16 @@ export default function ImpactSection() {
         const liveData = (await res.json()) as ContributionsPayload;
         if (liveData && liveData.contributions && liveData.contributions.length > 0) {
           setData(liveData);
-          setIsError(false);
           lastFetchRef.current = Date.now();
+          try {
+            localStorage.setItem("github_contributions_cache", JSON.stringify(liveData));
+          } catch {}
           return;
         }
       }
-      throw new Error(`API returned status ${res.status}`);
     } catch (err) {
       console.warn("Failed to fetch live GitHub activity:", err);
-      setData((prev) => {
-        if (!prev) setIsError(true);
-        return prev;
-      });
     } finally {
-      setIsLoading(false);
       isFetchingRef.current = false;
     }
   }, []);
@@ -124,8 +130,8 @@ export default function ImpactSection() {
       });
     }
 
-    // Build full 365-day (or 366-day for leap year) calendar in UTC to avoid any DST shifts
-    const yr = parseInt(selectedYear, 10) || new Date().getFullYear();
+    // Build full 365-day calendar in UTC to avoid any DST shifts
+    const yr = parseInt(selectedYear, 10) || 2026;
     const isLeap = (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
     const daysInYear = isLeap ? 366 : 365;
 
@@ -198,11 +204,8 @@ export default function ImpactSection() {
       columns.push(currentColumn);
     }
 
-    // Standard GitHub calendar has 53 week columns
-    const clampedWeeks = columns.slice(0, 53);
-
     return {
-      weeks: clampedWeeks,
+      weeks: columns,
       monthMap: map,
       totalContributions: total,
     };
@@ -250,9 +253,8 @@ export default function ImpactSection() {
       initial={{ opacity: 0, scale: 0.985 }}
       animate={isVisible ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.985 }}
       transition={{ duration: 0.95, ease: [0.19, 1, 0.22, 1] }}
-      className={`w-full flex flex-col ${
-        isMobile ? "gap-2.5" : "gap-2.5 sm:gap-3.5 md:gap-4"
-      } select-none pointer-events-auto transform-gpu`}
+      className={`w-full flex flex-col ${isMobile ? "gap-2.5" : "gap-2.5 sm:gap-3.5 md:gap-4"
+        } select-none pointer-events-auto transform-gpu`}
     >
       {/* Header Row: GITHUB ACTIVITY + Vintage Chalkboard Live Telemetry Badge */}
       <div className="w-full flex items-center justify-between pb-1.5 sm:pb-2.5 border-b border-white/10 gap-2">
@@ -275,24 +277,16 @@ export default function ImpactSection() {
         {/* Vintage Matte Chalkboard Live Telemetry Stamp (Zero Glow, Pure Chalkboard Vibe) */}
         <motion.div
           data-cursor="interactive"
-          data-cursor-label={`STATUS // LIVE ${selectedYear}`}
+          data-cursor-label="STATUS // LIVE 2026"
           initial={{ opacity: 0, x: 30 }}
           animate={isVisible ? { opacity: 1, x: 0 } : { opacity: 0, x: 30 }}
           transition={{ duration: 0.95, delay: 0.12, ease: [0.19, 1, 0.22, 1] }}
           className="flex items-center shrink-0"
         >
           <div className="font-mono text-[9px] sm:text-[11px] px-2.5 sm:px-3 py-1 rounded border border-white/25 hover:border-white/45 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 hover:text-white font-bold tracking-[0.18em] flex items-center gap-1.5 sm:gap-2 transition-all duration-200 select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.7)]">
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
-                isLoading && !data
-                  ? "bg-amber-400 animate-pulse"
-                  : isError && !data
-                  ? "bg-red-400"
-                  : "bg-zinc-300"
-              } shrink-0`}
-            />
+            <span className="w-1.5 h-1.5 rounded-full bg-zinc-300 shrink-0" />
             <span className="uppercase whitespace-nowrap">
-              LIVE // {selectedYear}
+              LIVE // 2026
             </span>
           </div>
         </motion.div>
@@ -378,11 +372,10 @@ export default function ImpactSection() {
                           y: rect.top,
                         });
                       }}
-                      className={`w-full aspect-[1/1.06] rounded-[2px] sm:rounded-[2.5px] border transition-all duration-150 hover:scale-135 hover:z-20 cursor-pointer ${
-                        day.level > 0
-                          ? "hover:shadow-[0_0_8px_rgba(57,211,83,0.7)]"
-                          : "hover:shadow-[0_0_6px_rgba(255,255,255,0.4)]"
-                      } ${getLevelColor(day.level)}`}
+                      className={`w-full aspect-[1/1.06] rounded-[2px] sm:rounded-[2.5px] border transition-all duration-150 hover:scale-135 hover:z-20 cursor-pointer ${day.level > 0
+                        ? "hover:shadow-[0_0_8px_rgba(57,211,83,0.7)]"
+                        : "hover:shadow-[0_0_6px_rgba(255,255,255,0.4)]"
+                        } ${getLevelColor(day.level)}`}
                     />
                   );
                 })}
@@ -400,11 +393,7 @@ export default function ImpactSection() {
         className="w-full flex items-center justify-between pt-2 sm:pt-2.5 md:pt-3 border-t border-white/10 text-xs sm:text-sm md:text-base font-sans text-zinc-200 flex-wrap gap-2"
       >
         <span className="font-medium text-zinc-200 tracking-normal text-[11px] sm:text-sm md:text-base">
-          {isLoading && !data
-            ? `Syncing contributions in ${selectedYear}...`
-            : isError && !data
-            ? `GitHub activity offline`
-            : `${totalContributions} contributions in ${selectedYear}`}
+          {totalContributions} contributions in {selectedYear}
         </span>
 
         {/* Legend */}
@@ -478,9 +467,8 @@ export default function ImpactSection() {
             <div className="font-bold text-white">
               {hoveredDay.count === 0
                 ? "No contributions"
-                : `${hoveredDay.count} contribution${
-                    hoveredDay.count === 1 ? "" : "s"
-                  }`}
+                : `${hoveredDay.count} contribution${hoveredDay.count === 1 ? "" : "s"
+                }`}
             </div>
             <div className="text-[10px] text-zinc-400">
               {formatDate(hoveredDay.date)}
