@@ -3,15 +3,19 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Image from "next/image";
 import { motion, AnimatePresence, useInView } from "motion/react";
-import {
-  initialContributionsData,
-  type ContributionsPayload,
-  type ContributionDay,
+import type {
+  ContributionsPayload,
+  ContributionDay,
 } from "@/data/github-contributions";
 
 export default function ImpactSection() {
-  const [data, setData] = useState<ContributionsPayload>(initialContributionsData);
-  const selectedYear = "2026";
+  const [data, setData] = useState<ContributionsPayload | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isError, setIsError] = useState<boolean>(false);
+
+  const currentYear = useMemo(() => new Date().getFullYear().toString(), []);
+  const selectedYear = currentYear;
+
   const [hoveredDay, setHoveredDay] = useState<{
     date: string;
     count: number;
@@ -44,45 +48,59 @@ export default function ImpactSection() {
 
   const isVisible = inView || hasTriggered;
 
-  // Real-time synchronization with latest GitHub pushes and commits
-  const fetchLiveActivity = useCallback(async () => {
+  const lastFetchRef = useRef<number>(0);
+  const isFetchingRef = useRef<boolean>(false);
+
+  // Real-time synchronization with latest GitHub contributions
+  const fetchLiveActivity = useCallback(async (isBackground = false) => {
+    if (isFetchingRef.current) return;
+    const now = Date.now();
+    // Throttle background fetches to once every 2 minutes minimum to avoid redundant requests
+    if (isBackground && now - lastFetchRef.current < 2 * 60 * 1000) {
+      return;
+    }
+
+    isFetchingRef.current = true;
+
     try {
-      const res = await fetch(`/api/github-activity?t=${Date.now()}`, {
-        cache: "no-store",
+      const res = await fetch("/api/github-activity", {
+        cache: "default",
       });
       if (res.ok) {
-        const liveData = await res.json();
-        if (liveData && liveData.contributions) {
-          setData(liveData as ContributionsPayload);
+        const liveData = (await res.json()) as ContributionsPayload;
+        if (liveData && liveData.contributions && liveData.contributions.length > 0) {
+          setData(liveData);
+          setIsError(false);
+          lastFetchRef.current = Date.now();
           return;
         }
       }
-      throw new Error("Local API fallback");
-    } catch {
-      try {
-        const extRes = await fetch(
-          `https://github-contributions-api.jogruber.de/v4/Soumyadip-25?t=${Date.now()}`,
-          { cache: "no-store" }
-        );
-        if (extRes.ok) {
-          const extData = await extRes.json();
-          if (extData && extData.contributions) {
-            setData(extData as ContributionsPayload);
-          }
-        }
-      } catch {
-        // Fallback data remains seamlessly active
-      }
+      throw new Error(`API returned status ${res.status}`);
+    } catch (err) {
+      console.warn("Failed to fetch live GitHub activity:", err);
+      setData((prev) => {
+        if (!prev) setIsError(true);
+        return prev;
+      });
+    } finally {
+      setIsLoading(false);
+      isFetchingRef.current = false;
     }
   }, []);
 
   useEffect(() => {
-    fetchLiveActivity();
-    const interval = setInterval(fetchLiveActivity, 60000);
+    fetchLiveActivity(false);
 
-    const handleFocus = () => fetchLiveActivity();
+    // Refresh every 5 minutes when user is actively viewing
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchLiveActivity(true);
+      }
+    }, 5 * 60 * 1000);
+
+    const handleFocus = () => fetchLiveActivity(true);
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") fetchLiveActivity();
+      if (document.visibilityState === "visible") fetchLiveActivity(true);
     };
 
     window.addEventListener("focus", handleFocus);
@@ -106,22 +124,23 @@ export default function ImpactSection() {
       });
     }
 
-    // Build full 365-day calendar from Jan 1 to Dec 31 for the selected year
-    const yr = parseInt(selectedYear, 10) || 2026;
-    const startDate = new Date(yr, 0, 1);
-    const endDate = new Date(yr, 11, 31);
-    const fullYearList: ContributionDay[] = [];
-    const cur = new Date(startDate);
+    // Build full 365-day (or 366-day for leap year) calendar in UTC to avoid any DST shifts
+    const yr = parseInt(selectedYear, 10) || new Date().getFullYear();
+    const isLeap = (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
+    const daysInYear = isLeap ? 366 : 365;
 
-    while (cur <= endDate) {
-      const y = cur.getFullYear();
-      const m = String(cur.getMonth() + 1).padStart(2, "0");
-      const d = String(cur.getDate()).padStart(2, "0");
+    const fullYearList: ContributionDay[] = [];
+    const cur = new Date(Date.UTC(yr, 0, 1));
+
+    for (let i = 0; i < daysInYear; i++) {
+      const y = cur.getUTCFullYear();
+      const m = String(cur.getUTCMonth() + 1).padStart(2, "0");
+      const d = String(cur.getUTCDate()).padStart(2, "0");
       const dateStr = `${y}-${m}-${d}`;
       fullYearList.push(
         listMap.get(dateStr) || { date: dateStr, count: 0, level: 0 }
       );
-      cur.setDate(cur.getDate() + 1);
+      cur.setUTCDate(cur.getUTCDate() + 1);
     }
 
     return fullYearList;
@@ -141,8 +160,8 @@ export default function ImpactSection() {
       return { weeks: [], monthMap: new Map<number, string>(), totalContributions: 0 };
     }
 
-    const firstDate = new Date(list[0].date + "T00:00:00");
-    const firstDayOfWeek = firstDate.getDay(); // 0 is Sunday
+    const firstDate = new Date(list[0].date + "T12:00:00Z");
+    const firstDayOfWeek = firstDate.getUTCDay(); // 0 is Sunday
 
     const columns: (ContributionDay | null)[][] = [];
     let currentColumn: (ContributionDay | null)[] = [];
@@ -156,11 +175,11 @@ export default function ImpactSection() {
     let prevMonth = -1;
 
     list.forEach((day) => {
-      const d = new Date(day.date + "T00:00:00");
-      const m = d.getMonth();
+      const d = new Date(day.date + "T12:00:00Z");
+      const m = d.getUTCMonth();
 
       if (m !== prevMonth) {
-        map.set(columns.length, d.toLocaleString("en-US", { month: "short" }));
+        map.set(columns.length, d.toLocaleString("en-US", { month: "short", timeZone: "UTC" }));
         prevMonth = m;
       }
 
@@ -179,8 +198,11 @@ export default function ImpactSection() {
       columns.push(currentColumn);
     }
 
+    // Standard GitHub calendar has 53 week columns
+    const clampedWeeks = columns.slice(0, 53);
+
     return {
-      weeks: columns,
+      weeks: clampedWeeks,
       monthMap: map,
       totalContributions: total,
     };
@@ -210,11 +232,13 @@ export default function ImpactSection() {
 
   const formatDate = (dateStr: string) => {
     try {
-      const d = new Date(dateStr + "T00:00:00");
+      const [year, month, day] = dateStr.split("-").map(Number);
+      const d = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
       return d.toLocaleDateString("en-US", {
         month: "short",
         day: "numeric",
         year: "numeric",
+        timeZone: "UTC",
       });
     } catch {
       return dateStr;
@@ -251,16 +275,24 @@ export default function ImpactSection() {
         {/* Vintage Matte Chalkboard Live Telemetry Stamp (Zero Glow, Pure Chalkboard Vibe) */}
         <motion.div
           data-cursor="interactive"
-          data-cursor-label="STATUS // LIVE 2026"
+          data-cursor-label={`STATUS // LIVE ${selectedYear}`}
           initial={{ opacity: 0, x: 30 }}
           animate={isVisible ? { opacity: 1, x: 0 } : { opacity: 0, x: 30 }}
           transition={{ duration: 0.95, delay: 0.12, ease: [0.19, 1, 0.22, 1] }}
           className="flex items-center shrink-0"
         >
           <div className="font-mono text-[9px] sm:text-[11px] px-2.5 sm:px-3 py-1 rounded border border-white/25 hover:border-white/45 bg-white/[0.04] hover:bg-white/[0.08] text-zinc-300 hover:text-white font-bold tracking-[0.18em] flex items-center gap-1.5 sm:gap-2 transition-all duration-200 select-none drop-shadow-[0_2px_4px_rgba(0,0,0,0.7)]">
-            <span className="w-1.5 h-1.5 rounded-full bg-zinc-300 shrink-0" />
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isLoading && !data
+                  ? "bg-amber-400 animate-pulse"
+                  : isError && !data
+                  ? "bg-red-400"
+                  : "bg-zinc-300"
+              } shrink-0`}
+            />
             <span className="uppercase whitespace-nowrap">
-              LIVE // 2026
+              LIVE // {selectedYear}
             </span>
           </div>
         </motion.div>
@@ -368,7 +400,11 @@ export default function ImpactSection() {
         className="w-full flex items-center justify-between pt-2 sm:pt-2.5 md:pt-3 border-t border-white/10 text-xs sm:text-sm md:text-base font-sans text-zinc-200 flex-wrap gap-2"
       >
         <span className="font-medium text-zinc-200 tracking-normal text-[11px] sm:text-sm md:text-base">
-          {totalContributions} contributions in {selectedYear}
+          {isLoading && !data
+            ? `Syncing contributions in ${selectedYear}...`
+            : isError && !data
+            ? `GitHub activity offline`
+            : `${totalContributions} contributions in ${selectedYear}`}
         </span>
 
         {/* Legend */}
